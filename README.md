@@ -44,7 +44,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/api/login` | `{pwd}`，成功后发 HttpOnly Cookie |
-| GET | `/api/venues?province=&city=&q=` | 列表 + 省份/城市计数 |
+| GET | `/api/venues?province=&city=&q=` | 列表 + 省份/城市计数（**公开，无需密码**，返回 `authed` 标记当前浏览器是否已登录） |
 | POST | `/api/venues` | 新增 |
 | PUT | `/api/venues/:id` | 修改 |
 | DELETE | `/api/venues/:id` | 删除 |
@@ -52,6 +52,17 @@
 | POST | `/api/import` | `{csv}` 批量导入，按「城市+名称」去重 |
 
 页面即 Worker 返回的单文件 HTML，`?id=123` 可直接分享某一家舞场。
+
+### 访问权限：看不用密码，改要密码
+
+- **任何人**打开首页即可浏览、搜索、按省市筛选、看详情、点导航——不弹任何登录框。
+- **新增 / 编辑 / 删除 / 导出 / 导入**才需要输入密码。点页面底部「＋ 新增舞场」或顶部「数据」，会弹出「录入 / 修改」密码框；输对后进入录入模式，列表和详情页才出现「编辑」「删除」按钮。
+- 密码只存在服务端 `PASSWORD` secret 里，浏览器拿到的是一个 HttpOnly Cookie，有效期一年，关掉网页不用重输。
+- 未登录时详情页只显示「导航过去」和「复制分享链接」，没有编辑入口。
+
+### 微信站长认证文件
+
+`WX_VERIFY` secret 存 `文件名|内容`（例如 `f5b395efb05b98845fbde04b60cd0eae.txt|cbf0f93d9a8aaf4dcbcdf4e1d565a6a46c98e392`）。Worker 收到 `/<同名>.txt` 请求时返回该内容（`text/plain`），用于微信「站长认证」校验域名归属。改域名/换验证串只改这个 secret，不用动代码。
 
 ## 部署
 

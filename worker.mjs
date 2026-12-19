@@ -8,12 +8,23 @@ export default {
     const u = new URL(request.url);
     const p = u.pathname;
     try {
-      if (p === '/api/login' && request.method === 'POST') return await doLogin(request, env);
+      // 微信站长认证：/xxx.txt 内容由 secret WX_VERIFY = "文件名|内容" 提供
+      if (p.endsWith('.txt')) {
+        const raw = String(env.WX_VERIFY || '');
+        const i = raw.indexOf('|');
+        if (i > 0 && p.slice(1) === raw.slice(0, i)) {
+          return new Response(raw.slice(i + 1), { headers: { 'content-type': 'text/plain;charset=utf-8', 'cache-control': 'no-store' } });
+        }
+      }      if (p === '/api/login' && request.method === 'POST') return await doLogin(request, env);
       if (p === '/api/logout') return json({ ok: true }, 200, { 'Set-Cookie': COOKIE + '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' });
+      // 公开接口：任何人不用密码就能看（只读）
+      if (p === '/api/venues' && request.method === 'GET') {
+        const tt = await token(env);
+        return await listVenues(u, env, readCookie(request, COOKIE) === tt);
+      }
       if (p.startsWith('/api/')) {
         const t = await token(env);
         if (readCookie(request, COOKIE) !== t) return json({ error: '未登录' }, 401);
-        if (p === '/api/venues' && request.method === 'GET') return await listVenues(u, env);
         if (p === '/api/venues' && request.method === 'POST') return await saveVenue(request, env, null);
         if (/^\/api\/venues\/\d+$/.test(p) && request.method === 'PUT') return await saveVenue(request, env, Number(p.split('/').pop()));
         if (/^\/api\/venues\/\d+$/.test(p) && request.method === 'DELETE') return await delVenue(env, Number(p.split('/').pop()));
@@ -160,7 +171,7 @@ function normalize(d) {
   };
 }
 
-async function listVenues(u, env) {
+async function listVenues(u, env, authed) {
   const province = (u.searchParams.get('province') || '').trim();
   const city = (u.searchParams.get('city') || '').trim();
   const q = (u.searchParams.get('q') || '').trim();
@@ -185,7 +196,7 @@ async function listVenues(u, env) {
     const cv = await env.DB.prepare('SELECT city, COUNT(*) AS n FROM venues WHERE province=? GROUP BY city ORDER BY n DESC, city').bind(province).all();
     cities = (cv.results || []).map(x => ({ city: x.city, count: x.n }));
   }
-  return json({ items, total: items.length, provinces, cities });
+  return json({ items, total: items.length, provinces, cities, authed: !!authed });
 }
 
 async function saveVenue(req, env, id) {
@@ -362,6 +373,7 @@ textarea.inp{height:auto;min-height:76px;padding:10px 12px;line-height:1.6;resiz
 #login.hide{display:none}
 #login h2{font-size:22px;text-align:center;margin-bottom:6px}
 #login p{text-align:center;color:#8a99a3;font-size:14px;margin:0 0 22px}
+#login .btn{flex:none;width:100%}
 /* ---- 字号缩放（A＋） ---- */
 html{font-size:16px}
 html.big{font-size:18.4px}
@@ -432,10 +444,11 @@ label.f{font-size:.875rem}
 <datalist id="provList"></datalist>
 
 <div id="login" class="hide">
-  <h2>舞场库</h2>
-  <p>请输入访问密码</p>
-  <input class="inp" id="pwd" type="password" placeholder="访问密码" style="text-align:center;letter-spacing:3px">
-  <button class="btn primary" id="btnLogin" style="margin-top:16px">进入</button>
+  <h2>录入 / 修改</h2>
+  <p>查看舞场不用密码<br>录入和修改需要密码（问群主要）</p>
+  <input class="inp" id="pwd" type="password" placeholder="录入密码" style="text-align:center;letter-spacing:3px">
+  <button class="btn primary" id="btnLogin" style="margin-top:16px">进入录入模式</button>
+  <button class="btn ghost" id="btnCancelLogin" style="margin-top:10px">只看不改</button>
 </div>
 
 <script>
@@ -446,12 +459,25 @@ var C2P=${JSON.stringify(CITY2PROV)};
 function el(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function toast(m){var t=el('toast');t.textContent=m;t.className='toast on';setTimeout(function(){t.className='toast'},1600)}
+var AUTH=false, OPEN_ID=null, PENDING='';
+function showLogin(a){AUTH=false;PENDING=a||'';el('login').className='';el('pwd').value='';setTimeout(function(){try{el('pwd').focus()}catch(e){}},120)}
+function hideLogin(){el('login').className='hide';PENDING=''}
+function afterLogin(){
+  var pend=PENDING;PENDING='';
+  AUTH=true;el('login').className='hide';toast('已进入录入模式');
+  var reopen=OPEN_ID;
+  load(function(){
+    if(pend==='new')openForm(null);
+    else if(pend==='tools')openTools();
+    else if(reopen)openDetail(reopen);
+  });
+}
 function api(path,opt){
   opt=opt||{};
   opt.headers=Object.assign({'content-type':'application/json'},opt.headers||{});
   opt.credentials='same-origin';
   return fetch(path,opt).then(function(r){
-    if(r.status===401){el('login').className='';throw new Error('need login')}
+    if(r.status===401){showLogin();throw new Error('need login')}
     return r.json().then(function(j){if(j&&j.error){toast(j.error);throw new Error(j.error)}return j});
   });
 }
@@ -464,7 +490,7 @@ function hoursText(v){
 function load(cb){
   var url='/api/venues?province='+encodeURIComponent(S.province)+'&city='+encodeURIComponent(S.city)+'&q='+encodeURIComponent(S.q);
   api(url).then(function(d){
-    S.items=d.items;S.provinces=d.provinces;S.cities=d.cities;
+    S.items=d.items;S.provinces=d.provinces;S.cities=d.cities;AUTH=!!d.authed;
     renderProvs();renderCities();renderList();
     if(cb)cb();
   }).catch(function(){});
@@ -538,10 +564,11 @@ function navUrl(v){
   return 'https://uri.amap.com/search?keyword='+encodeURIComponent(kw)+'&city='+encodeURIComponent(v.city||'')+'&callnative=1';
 }
 function showSheet(html){el('panel').innerHTML=html;el('sheet').className='mask'}
-function closeSheet(){el('sheet').className='mask hide'}
+function closeSheet(){el('sheet').className='mask hide';OPEN_ID=null}
 
 function openDetail(id){
   var v=findV(id);if(!v)return;
+  OPEN_ID=id;
   var rows='';
   function kv(k,val){if(val)rows+='<div class="kv"><div class="k">'+k+'</div><div class="v">'+esc(val)+'</div></div>'}
   kv('怎么走',v.address);
@@ -565,14 +592,16 @@ function openDetail(id){
     +'<a class="btn primary" href="'+navUrl(v)+'" target="_blank">导航过去</a>'
     +(v.phone?'<a class="btn ghost" href="tel:'+esc(v.phone)+'">打电话</a>':'')
     +'</div>'
-    +'<div class="btnrow"><button class="btn ghost" id="btShare">复制分享链接</button><button class="btn" id="btEdit">编辑</button><button class="btn warn" id="btDel">删除</button></div>';
+    +'<div class="btnrow"><button class="btn ghost" id="btShare">复制分享链接</button>'+(AUTH?'<button class="btn" id="btEdit">编辑</button><button class="btn warn" id="btDel">删除</button>':'')+'</div>';
   showSheet(h);
   el('x1').onclick=closeSheet;
-  el('btEdit').onclick=function(){openForm(v)};
-  el('btDel').onclick=function(){
-    if(!confirm('确定删除「'+v.name+'」？'))return;
-    api('/api/venues/'+v.id,{method:'DELETE'}).then(function(){closeSheet();toast('已删除');load()});
-  };
+  if(AUTH){
+    el('btEdit').onclick=function(){openForm(v)};
+    el('btDel').onclick=function(){
+      if(!confirm('确定删除「'+v.name+'」？'))return;
+      api('/api/venues/'+v.id,{method:'DELETE'}).then(function(){closeSheet();toast('已删除');load()});
+    };
+  }
   el('btShare').onclick=function(){
     var link=location.origin+'/?id='+v.id;
     if(navigator.clipboard&&navigator.clipboard.writeText){
@@ -686,18 +715,19 @@ function openTools(){
 
 el('btnSearch').onclick=function(){S.q=el('q').value.trim();load()};
 el('q').onkeydown=function(e){if(e.key==='Enter'){S.q=this.value.trim();load()}};
-el('fab').onclick=function(){openForm(null)};
-el('btTools').onclick=openTools;
+el('fab').onclick=function(){if(!AUTH){showLogin('new');return}openForm(null)};
+el('btTools').onclick=function(){if(!AUTH){showLogin('tools');return}openTools()};
 el('sheet').onclick=function(e){if(e.target===el('sheet'))closeSheet()};
 el('btnLogin').onclick=function(){
   var pv=el('pwd').value;
   fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pwd:pv})})
     .then(function(r){return r.json()})
     .then(function(j){
-      if(j.ok){el('login').className='hide';load(afterLoad)}else{toast(j.error||'密码不对')}
+      if(j.ok){afterLogin()}else{toast(j.error||'密码不对')}
     });
 };
 el('pwd').onkeydown=function(e){if(e.key==='Enter')el('btnLogin').click()};
+el('btnCancelLogin').onclick=hideLogin;
 
 function afterLoad(){
   var m=location.search.match(/[?&]id=(\d+)/);
