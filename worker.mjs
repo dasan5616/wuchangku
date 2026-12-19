@@ -20,12 +20,17 @@ export default {
       if (p === '/api/logout') return json({ ok: true }, 200, { 'Set-Cookie': COOKIE + '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' });
       // 公开接口：任何人不用密码就能看（只读）
       if (p === '/api/venues' && request.method === 'GET') {
-        const tt = await token(env);
-        return await listVenues(u, env, readCookie(request, COOKIE) === tt);
+        return await listVenues(u, env, await readRole(request, env));
       }
       if (p.startsWith('/api/')) {
-        const t = await token(env);
-        if (readCookie(request, COOKIE) !== t) return json({ error: '未登录' }, 401);
+        const role = await readRole(request, env);
+        if (!role) return json({ error: '未登录' }, 401);
+        // 临时密码：只能新增一条，不能改、不能删、不能批量导入
+        if (role === 'temp') {
+          const canCreate = (p === '/api/venues' && request.method === 'POST');
+          const canExport = (p === '/api/export.csv');
+          if (!canCreate && !canExport) return json({ error: '临时密码只能新增舞场，不能修改或删除已录入的内容' }, 403);
+        }
         if (p === '/api/venues' && request.method === 'POST') return await saveVenue(request, env, null);
         if (/^\/api\/venues\/\d+$/.test(p) && request.method === 'PUT') return await saveVenue(request, env, Number(p.split('/').pop()));
         if (/^\/api\/venues\/\d+$/.test(p) && request.method === 'DELETE') return await delVenue(env, Number(p.split('/').pop()));
@@ -63,20 +68,32 @@ async function hmac(secret, msg) {
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg));
   return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
-async function token(env) { return await hmac(env.SECRET || 'seed-secret', 'dance-venues-v3'); }
+// 管理密码 = 全权限；临时密码 = 只能新增，不能改/删/批量导入
+async function token(env, role) { return await hmac(env.SECRET || 'seed-secret', 'dance-venues-v3' + (role === 'temp' ? ':temp' : '')); }
 function readCookie(req, name) {
   const c = req.headers.get('cookie') || '';
   const m = c.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'));
   return m ? m[1] : '';
+}
+async function readRole(req, env) {
+  const v = readCookie(req, COOKIE);
+  if (!v) return '';
+  if (v === await token(env, 'admin')) return 'admin';
+  if (v === await token(env, 'temp')) return 'temp';
+  return '';
 }
 async function doLogin(req, env) {
   let body = {};
   try { body = await req.json(); } catch (e) { return json({ error: '格式错误' }, 400); }
   const pwd = String(body.pwd || '');
   const real = String(env.PASSWORD || '');
-  if (!real || pwd !== real) return json({ error: '密码不对' }, 401);
-  const t = await token(env);
-  return json({ ok: true }, 200, { 'Set-Cookie': COOKIE + '=' + t + '; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax' });
+  const temp = String(env.TEMP_PASSWORD || '');
+  let role = '';
+  if (real && pwd === real) role = 'admin';
+  else if (temp && pwd === temp) role = 'temp';
+  if (!role) return json({ error: '密码不对' }, 401);
+  const t = await token(env, role);
+  return json({ ok: true, role }, 200, { 'Set-Cookie': COOKIE + '=' + t + '; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax' });
 }
 function cut(s, n) {
   const arr = Array.from(String(s || ''));
@@ -176,7 +193,7 @@ function normalize(d) {
   };
 }
 
-async function listVenues(u, env, authed) {
+async function listVenues(u, env, role) {
   const province = (u.searchParams.get('province') || '').trim();
   const city = (u.searchParams.get('city') || '').trim();
   const q = (u.searchParams.get('q') || '').trim();
@@ -201,7 +218,7 @@ async function listVenues(u, env, authed) {
     const cv = await env.DB.prepare('SELECT city, COUNT(*) AS n FROM venues WHERE province=? GROUP BY city ORDER BY n DESC, city').bind(province).all();
     cities = (cv.results || []).map(x => ({ city: x.city, count: x.n }));
   }
-  return json({ items, total: items.length, provinces, cities, authed: !!authed });
+  return json({ items, total: items.length, provinces, cities, authed: !!role, role: role || '' });
 }
 
 async function saveVenue(req, env, id) {
@@ -462,7 +479,7 @@ label.f{font-size:.875rem}
 
 <div id="login" class="hide">
   <h2>录入 / 修改</h2>
-  <p>查看舞场不用密码<br>录入和修改需要密码（问群主要）</p>
+  <p>查看舞场不用密码<br>新增或修改需要密码（问群主要）<br><span style="font-size:.75rem;color:#8a9aa3">临时密码也能用，但只能新增、不能改</span></p>
   <input class="inp" id="pwd" type="password" placeholder="录入密码" style="text-align:center;letter-spacing:3px">
   <button class="btn primary" id="btnLogin" style="margin-top:16px">进入录入模式</button>
   <button class="btn ghost" id="btnCancelLogin" style="margin-top:10px">只看不改</button>
@@ -476,12 +493,13 @@ var C2P=${JSON.stringify(CITY2PROV)};
 function el(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function toast(m){var t=el('toast');t.textContent=m;t.className='toast on';setTimeout(function(){t.className='toast'},1600)}
-var AUTH=false, OPEN_ID=null, PENDING='';
+var AUTH=false, ROLE='', OPEN_ID=null, PENDING='';
 function showLogin(a){AUTH=false;PENDING=a||'';el('login').className='';el('pwd').value='';setTimeout(function(){try{el('pwd').focus()}catch(e){}},120)}
 function hideLogin(){el('login').className='hide';PENDING=''}
-function afterLogin(){
+function afterLogin(role){
   var pend=PENDING;PENDING='';
-  AUTH=true;el('login').className='hide';toast('已进入录入模式');
+  AUTH=true;ROLE=role||'';el('login').className='hide';
+  toast(ROLE==='temp'?'已进入录入模式（临时密码：只能新增）':'已进入录入模式');
   var reopen=OPEN_ID;
   load(function(){
     if(pend==='new')openForm(null);
@@ -507,7 +525,7 @@ function hoursText(v){
 function load(cb){
   var url='/api/venues?province='+encodeURIComponent(S.province)+'&city='+encodeURIComponent(S.city)+'&q='+encodeURIComponent(S.q);
   api(url).then(function(d){
-    S.items=d.items;S.provinces=d.provinces;S.cities=d.cities;AUTH=!!d.authed;
+    S.items=d.items;S.provinces=d.provinces;S.cities=d.cities;AUTH=!!d.authed;ROLE=d.role||'';
     renderProvs();renderCities();renderList();
     if(cb)cb();
   }).catch(function(){});
@@ -609,11 +627,11 @@ function openDetail(id){
     +'<a class="btn primary" href="'+navUrl(v)+'" target="_blank">导航过去</a>'
     +(v.phone?'<a class="btn ghost" href="tel:'+esc(v.phone)+'">打电话</a>':'')
     +'</div>'
-    +'<div class="btnrow"><button class="btn ghost" id="btShare">复制分享链接</button>'+(AUTH?'<button class="btn" id="btEdit">编辑</button><button class="btn warn" id="btDel">删除</button>':'')+'</div>'
+    +'<div class="btnrow"><button class="btn ghost" id="btShare">复制分享链接</button>'+(ROLE==='admin'?'<button class="btn" id="btEdit">编辑</button><button class="btn warn" id="btDel">删除</button>':'')+'</div>'
     +'<div class="brandmini">新疆舞小镜子 · 公益整理 · 永久免费</div>';
   showSheet(h);
   el('x1').onclick=closeSheet;
-  if(AUTH){
+  if(ROLE==='admin'){
     el('btEdit').onclick=function(){openForm(v)};
     el('btDel').onclick=function(){
       if(!confirm('确定删除「'+v.name+'」？'))return;
@@ -707,18 +725,20 @@ function openForm(v){
 }
 
 function openTools(){
+  var admin=ROLE==='admin';
   var h='<div class="toprow"><h2>数据</h2><button class="x" id="xt">✕</button></div>'
-    +'<div class="kv"><div class="v">导出后可用 Excel 打开批量编辑，再导入回来。</div></div>'
-    +'<div class="btnrow"><button class="btn" id="btExp">导出 CSV</button><button class="btn" id="btImp">导入 CSV</button></div>'
+    +'<div class="kv"><div class="v">'+(admin?'导出后可用 Excel 打开批量编辑，再导入回来。':'临时密码只能看和新增，不能批量改、不能删。')+'</div></div>'
+    +'<div class="btnrow"><button class="btn" id="btExp">导出 CSV</button>'+(admin?'<button class="btn" id="btImp">导入 CSV</button>':'')+'</div>'
     +'<div class="btnrow"><button class="btn ghost" id="btOut">退出登录</button></div>'
     +'<input type="file" id="file" accept=".csv,text/csv" style="display:none">';
   showSheet(h);
   el('xt').onclick=closeSheet;
   el('btExp').onclick=function(){location.href='/api/export.csv'};
-  el('btImp').onclick=function(){el('file').click()};
+  if(admin)el('btImp').onclick=function(){el('file').click()};
   el('btOut').onclick=function(){
     api('/api/logout',{method:'POST'}).then(function(){location.reload()});
   };
+  if(!admin)return;
   el('file').onchange=function(){
     var f=this.files[0];if(!f)return;
     var rd=new FileReader();
@@ -741,7 +761,7 @@ el('btnLogin').onclick=function(){
   fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pwd:pv})})
     .then(function(r){return r.json()})
     .then(function(j){
-      if(j.ok){afterLogin()}else{toast(j.error||'密码不对')}
+      if(j.ok){afterLogin(j.role)}else{toast(j.error||'密码不对')}
     });
 };
 el('pwd').onkeydown=function(e){if(e.key==='Enter')el('btnLogin').click()};
