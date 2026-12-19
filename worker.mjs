@@ -452,7 +452,6 @@ label.f{font-size:.875rem}
 </header>
 <main id="list"></main>
 <div class="brand">
-  <img src="/logo.png?v=7" alt="新疆舞小镜子">
   <div class="bt">新疆舞小镜子 · 公益整理</div>
   <div class="bs">不收费、不放广告、不卖东西<br>全国舞友一起补，到哪个城市都能找到舞场</div>
 </div>
@@ -542,7 +541,7 @@ function renderCities(){
 function renderList(){
   el('count').textContent='共 '+S.items.length+' 家';
   if(!S.items.length){
-    el('list').innerHTML='<div class="empty"><img src="/logo.png?v=7" alt=""><br>这里还没有舞场<br><span style="font-size:.8125rem;color:#9aa8b1">新疆舞小镜子正在一座城市一座城市地补<br>你到了这里，也可以先录入一家</span></div>';
+    el('list').innerHTML='<div class="empty">这里还没有舞场<br><span style="font-size:.8125rem;color:#9aa8b1">新疆舞小镜子正在一座城市一座城市地补<br>你到了这里，也可以先录入一家</span></div>';
     return;
   }
   var h='';
