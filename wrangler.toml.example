@@ -1,0 +1,17 @@
+name = "wuchangku"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+
+# 复制成 wrangler.toml 后把下面的 id / 域名换成自己的
+[[d1_databases]]
+binding = "DB"
+database_name = "wuchangku"
+database_id = "REPLACE_WITH_YOUR_D1_ID"
+
+[[routes]]
+pattern = "example.xyz/*"
+zone_name = "example.xyz"
+
+[[routes]]
+pattern = "*.example.xyz/*"
+zone_name = "example.xyz"
