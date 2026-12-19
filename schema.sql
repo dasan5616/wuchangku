@@ -22,7 +22,8 @@ CREATE TABLE venues (
   tips        TEXT,            -- 一句提示
   updater     TEXT,            -- 更新人
   created_at  TEXT,
-  updated_at  TEXT
+  updated_at  TEXT,
+  added_by    TEXT DEFAULT ''  -- 用临时密码新增时记录的设备编号，仅供后台追溯，页面不展示
 );
 
 CREATE INDEX idx_venues_prov ON venues(province);
