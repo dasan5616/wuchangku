@@ -4,7 +4,7 @@
 
 纯 Cloudflare 边缘部署（Worker + D1），**不需要服务器、不需要备案**，`*.xyz` 域名直接绑 Worker。
 
-- 线上地址：<https://xinjiangwu.246824.xyz>（镜像 <https://xinjiangwu.246886.xyz>）
+- 线上地址：<https://wu.246824.xyz>（镜像 <https://wu.246886.xyz>）
 - 根域名 <https://246824.xyz>、<https://246886.xyz> 只做 301 跳转到对应子域名（子域名专供本项目，根域名与其它子域名留给别的用途）
 - 访问密码：部署时用 secret 设置，仓库里不存明文
 
